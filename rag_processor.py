@@ -37,33 +37,24 @@ from llama_index.vector_stores.chroma import ChromaVectorStore
 
 import chromadb
 
-
 # ── 纯本地 TF-IDF 嵌入（离线可用，无需下载模型） ──────────────────
 
-class TfidfEmbedding(BaseEmbedding):
-    """纯本地 TF-IDF 嵌入，基于 sklearn，不依赖网络连接。
-    使用 char-level n-gram（2-4）的 TF-IDF 作为嵌入向量。
-    """
+# ── 嵌入模型工厂 ──────────────────────────────────────────────────────
 
-    def __init__(self, embed_dim: int = 384, max_features: int = 2048, **kwargs: Any) -> None:
+
+class LocalHFEmbedding(BaseEmbedding):
+    """本地加载的 HuggingFace 嵌入模型，绕过 llama-index 的兼容性检查。"""
+
+    def __init__(self, model_name: str, **kwargs):
         super().__init__(**kwargs)
-        from sklearn.feature_extraction.text import TfidfVectorizer
-        self._vectorizer = TfidfVectorizer(max_features=max_features, analyzer="char_wb", ngram_range=(2, 4))
-        self._fitted = False
-        self._embed_dim = embed_dim
+        from sentence_transformers import SentenceTransformer
+        self._model = SentenceTransformer(model_name)
 
     def _get_text_embedding(self, text: str) -> List[float]:
-        if not self._fitted:
-            self._vectorizer.fit([text])
-            self._fitted = True
-        vec = self._vectorizer.transform([text])
-        dense = vec.toarray().flatten().tolist()
-        if len(dense) < self._embed_dim:
-            dense += [0.0] * (self._embed_dim - len(dense))
-        return dense[:self._embed_dim]
+        return self._model.encode(text).tolist()
 
     def _get_query_embedding(self, query: str) -> List[float]:
-        return self._get_text_embedding(query)
+        return self._model.encode(query).tolist()
 
     async def _aget_text_embedding(self, text: str) -> List[float]:
         return self._get_text_embedding(text)
@@ -72,14 +63,18 @@ class TfidfEmbedding(BaseEmbedding):
         return self._get_query_embedding(query)
 
 
-# ── 嵌入模型工厂 ──────────────────────────────────────────────────────
 
 _EMBED_PROVIDERS: dict[str, tuple[type, dict]] = {
-    "local": (TfidfEmbedding, {"embed_dim": 384, "max_features": 2048}),
+    "local": (
+        LocalHFEmbedding,
+        {"model_name": "/Users/wangshunmin/Desktop/wsm/ai/jukeai/第四期/trsanformers_test/BAAI/bge-large-zh-v1.5"},
+    ),
     "openai": (OpenAIEmbedding, {"model": "text-embedding-ada-002"}),
-    "huggingface": (HuggingFaceEmbedding, {"model_name": "BAAI/bge-small-zh-v1.5"}),
+    "huggingface": (
+        HuggingFaceEmbedding,
+        {"model_name": "BAAI/bge-small-zh-v1.5"},
+    ),
 }
-
 
 def _build_embedding(provider: str, model_name: Optional[str] = None):
     if provider not in _EMBED_PROVIDERS:
@@ -90,7 +85,6 @@ def _build_embedding(provider: str, model_name: Optional[str] = None):
         kwargs = dict(kwargs, **{key: model_name})
     print("[rag] 嵌入模型: %s(%s)" % (cls.__name__, kwargs))
     return cls(**kwargs)
-
 
 # ── LLM 工厂 ──────────────────────────────────────────────────────────
 
@@ -115,7 +109,6 @@ def _build_llm(provider: str, model_name: Optional[str] = None):
         print("[rag] LLM provider '%s' 不可用，回退到纯检索模式" % provider)
         return None
 
-
 # ── 向量存储工厂 ──────────────────────────────────────────────────────
 
 def _build_vector_store(persist_dir: Optional[str]):
@@ -128,7 +121,6 @@ def _build_vector_store(persist_dir: Optional[str]):
     db = chromadb.PersistentClient(path=chroma_path)
     collection = db.get_or_create_collection("rag_docs")
     return ChromaVectorStore(chroma_collection=collection)
-
 
 # ── 文件加载（支持 .docx 用 python-docx） ─────────────────────────
 
@@ -358,7 +350,6 @@ class RAGPipeline:
         print("[rag] 从磁盘加载索引: %s" % persist_dir)
         return self._index
 
-
 # ═══════════════════════════════════════════════════════════════════
 # 命令行接口
 # ═══════════════════════════════════════════════════════════════════
@@ -370,7 +361,6 @@ def cmd_ingest(args: argparse.Namespace):
         embed_model=args.embed_model,
     )
     rag.ingest(args.docs_dir, chunk_size=args.chunk_size, chunk_overlap=args.chunk_overlap, recursive=args.recursive)
-
 
 def cmd_query(args: argparse.Namespace):
     rag = RAGPipeline(
@@ -396,7 +386,6 @@ def cmd_query(args: argparse.Namespace):
             print("  %s" % text)
         print()
 
-
 def cmd_interactive(args: argparse.Namespace):
     rag = RAGPipeline(
         persist_dir=args.persist_dir,
@@ -405,12 +394,11 @@ def cmd_interactive(args: argparse.Namespace):
     )
     rag.interactive()
 
-
 # ── CLI 参数解析 ──────────────────────────────────────────────────────
 
 def _add_shared_args(subp: argparse.ArgumentParser):
     subp.add_argument("--embed-provider", default="local", choices=["openai", "huggingface", "local"],
-                      help="嵌入模型供应商 (default: local — TF-IDF, 离线可用)")
+                      help="嵌入模型供应商 (default: local — paraphrase-multilingual-MiniLM-L12-v2, 本地加载)")
     subp.add_argument("--embed-model", default=None, help="嵌入模型名称")
     subp.add_argument("--llm-provider", default="none", choices=["none", "dashscope", "openai", "deepseek", "ollama"],
                       help="LLM 供应商 (default: none)")
@@ -419,7 +407,6 @@ def _add_shared_args(subp: argparse.ArgumentParser):
     subp.add_argument("--chunk-overlap", type=int, default=128, help="切片重叠长度（token 数）(default: 128)")
     subp.add_argument("--top-k", type=int, default=3, help="检索返回的 top-k 结果数 (default: 3)")
     subp.add_argument("--persist-dir", default=None, help="索引持久化目录（默认: ./rag_index）")
-
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -444,7 +431,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_interactive)
 
     return parser
-
 
 # ── 入口 ──────────────────────────────────────────────────────────────
 
@@ -477,7 +463,6 @@ def main():
     if args.persist_dir is None:
         args.persist_dir = "./rag_index"
     args.func(args)
-
 
 if __name__ == "__main__":
     main()
